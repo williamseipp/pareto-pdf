@@ -7,8 +7,14 @@ __pycache__/
 *.pyo
 *.pyd
 
+# node modules
+node_modules
+
 # environment files
 .env
 
 # data
 *.pdf
+
+# explanations for my development
+links.md

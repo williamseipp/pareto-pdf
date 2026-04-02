@@ -1,0 +1,25 @@
+{
+  "name": "pareto-pdf",
+  "version": "1.0.0",
+  "description": "",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/williamseipp/pareto-pdf.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/williamseipp/pareto-pdf/issues"
+  },
+  "homepage": "https://github.com/williamseipp/pareto-pdf#readme",
+  "dependencies": {
+    "@llamaindex/liteparse": "^1.4.2"
+  }
+}
