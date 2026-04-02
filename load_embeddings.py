@@ -12,7 +12,6 @@ from psycopg2.extras import Json
 
 load_dotenv()
 
-
 DEFAULT_INPUT_FILE = "classified_chunked_doc.json"
 DEFAULT_DB_NAME = "rag_project"
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
@@ -97,6 +96,10 @@ def embedding_texts(client: OpenAI, model: str, texts: list[str]) -> list[list[f
     return [item.embedding for item in response.data]
 
 
+def embedding_to_pgvector(embedding: list[float]) -> str:
+    return "[" + ",".join(str(value) for value in embedding) + "]"
+
+
 def upsert_chunk(
     cursor,
     source_pdf: str,
@@ -118,14 +121,15 @@ def upsert_chunk(
             embedding,
             metadata
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s::vector, %s)
         ON CONFLICT (source_pdf, chunk_index)
         DO UPDATE SET
             content = EXCLUDED.content,
             classification = EXCLUDED.classification,
             chapter = EXCLUDED.chapter,
             embedding = EXCLUDED.embedding,
-            metadata = EXCLUDED.metadata;
+            metadata = EXCLUDED.metadata
+        RETURNING id;
         """,
         (
             source_pdf,
@@ -133,10 +137,35 @@ def upsert_chunk(
             content,
             classification,
             chapter,
-            embedding,
+            embedding_to_pgvector(embedding),
             Json(metadata),
         ),
     )
+    row = cursor.fetchone()
+    return row[0]
+
+
+def log_connection_identity(cursor) -> None:
+    cursor.execute(
+        """
+        SELECT
+            current_database(),
+            current_user,
+            current_schema(),
+            inet_server_addr(),
+            inet_server_port();
+        """
+    )
+    database, user_name, schema_name, server_addr, server_port = cursor.fetchone()
+    print(
+        "Connected to database="
+        f"{database} user={user_name} schema={schema_name} host={server_addr} port={server_port}"
+    )
+
+
+def current_row_count(cursor) -> int:
+    cursor.execute("SELECT COUNT(*) FROM document_chunks;")
+    return cursor.fetchone()[0]
 
 
 def main() -> None:
@@ -144,6 +173,15 @@ def main() -> None:
     input_path = Path(args.input)
     chunks = load_chunks(input_path)
     client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    print(f"Input file: {input_path}")
+    print(f"Loaded chunks: {len(chunks)}")
+    print(
+        "DB target: "
+        f"name={os.getenv('DB_NAME', DEFAULT_DB_NAME)} "
+        f"host={os.getenv('DB_HOST')} "
+        f"port={os.getenv('DB_PORT')} "
+        f"user={os.getenv('DB_USER')}"
+    )
 
     selected: list[tuple[int, dict[str, Any]]] = [
         (index, chunk)
@@ -152,6 +190,7 @@ def main() -> None:
     ]
     if args.max_chunks is not None:
         selected = selected[: args.max_chunks]
+    print(f"Selected chunks for processing: {len(selected)}")
 
     if not selected:
         print("No chunks selected for processing.")
@@ -161,10 +200,21 @@ def main() -> None:
     cursor = conn.cursor()
 
     try:
+        log_connection_identity(cursor)
+        print(f"Initial document_chunks row count: {current_row_count(cursor)}")
+
         for batch_start in range(0, len(selected), args.batch_size):
             batch = selected[batch_start : batch_start + args.batch_size]
             texts = [chunk.get("content", "") for _, chunk in batch]
+            print(
+                f"Requesting embeddings for batch starting at chunk {batch_start} "
+                f"with {len(batch)} chunks."
+            )
             embeddings = embedding_texts(client, args.embedding_model, texts)
+            print(
+                f"Received {len(embeddings)} embeddings. "
+                f"First vector length: {len(embeddings[0]) if embeddings else 0}"
+            )
 
             for (chunk_index, chunk), embedding in zip(batch, embeddings, strict=True):
                 metadata = chunk.get("metadata", {})
@@ -173,7 +223,7 @@ def main() -> None:
                     explicit_source_pdf=args.source_pdf,
                     input_path=input_path,
                 )
-                upsert_chunk(
+                row_id = upsert_chunk(
                     cursor=cursor,
                     source_pdf=source_pdf,
                     chunk_index=chunk_index,
@@ -183,8 +233,14 @@ def main() -> None:
                     embedding=embedding,
                     metadata=metadata,
                 )
+                print(
+                    f"Upserted chunk_index={chunk_index} source_pdf={source_pdf} row_id={row_id}"
+                )
 
+            print("Committing batch.")
             conn.commit()
+            print("Batch committed.")
+            print(f"Post-commit row count: {current_row_count(cursor)}")
             print(
                 f"Processed {batch_start + len(batch)} / {len(selected)} chunks "
                 f"into document_chunks."
